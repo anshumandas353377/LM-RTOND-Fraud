@@ -42,6 +42,7 @@ select,input[type=text],input[type=search]{background:var(--card);border:1px sol
 main{padding-top:20px;padding-bottom:60px}
 section{margin-bottom:34px}
 h2{font-size:17px;margin:0 0 2px}
+div.sub b{color:var(--ink)}
 .sub{color:var(--ink2);margin:0 0 12px;max-width:85ch}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:14px}
@@ -356,6 +357,21 @@ function agg(rows, keyFn, colFn, nCols, valFn) {
   }
   return [...m.values()];
 }
+// A rider's hubs, the one with most of their cases first.
+function hubsOf(rows) {
+  const m = new Map();
+  for (const i of rows) { const h = DATA.R.hub[i]; let x = m.get(h); if (!x) m.set(h, x = { h, n: 0, v: 0, rows: [] }); x.n++; x.v += DATA.R.v[i]; x.rows.push(i); }
+  return [...m.values()].sort((a, b) => b.n - a.n || b.v - a.v);
+}
+// Impact % = rider's loss value at a hub / that hub's loss value from every AWB, with or without a rider.
+// base: AWBs in the same period and client group, whatever the rider status filter says.
+function impactFn(base, valFn) {
+  const tot = new Map(); for (const i of base) { const h = DATA.R.hub[i]; tot.set(h, (tot.get(h) || 0) + valFn(i)); }
+  return r => r.imp = r.imp || (r.k < 0 ? [] : hubsOf(r.rows).filter(x => x.h >= 0).map(x => { const v = x.rows.reduce((s, i) => s + valFn(i), 0), t = tot.get(x.h); return { name: DATA.D.hub[x.h], v, t, p: t > 0 ? v / t : null }; }));
+}
+const IP = p => p == null ? '–' : (p * 100).toFixed(1) + '%';
+const impText = l => l.length ? 'Impact: ' + l.map(x => `${IP(x.p)} of ${x.name} (${RS(x.v)} of ${RS(x.t)})`).join('; ') : '';
+const riderLine = (r, sub, imp) => { const s = statusOf(r.k); return `${sub}. Current status: ${s.t}${s.d != null ? ', escalated ' + full(s.d) : ''}${s.w ? ' (' + s.w + ')' : ''}. ${impText(imp)}`; };
 const LABEL = {
   hub: k => k < 0 ? ['No hub recorded', ''] : [DATA.D.hub[k], ''],
   cat: k => k < 0 ? ['No category recorded', ''] : [DATA.D.cat[k], ''],
@@ -363,9 +379,8 @@ const LABEL = {
   stat: k => [STATUS.order[k], ''],
   rid: (k, r) => {
     if (k < 0) return ['No rider recorded', ''];
-    const c = new Map(); r.rows.forEach(i => { const h = DATA.R.hub[i]; c.set(h, (c.get(h) || 0) + 1); });
-    const top = [...c].sort((a, b) => b[1] - a[1]), [id, nm] = DATA.D.rid[k];
-    return [nm || id, id + ' · ' + LABEL.hub(top[0][0])[0] + (top.length > 1 ? ' +' + (top.length - 1) + ' more' : '')];
+    const top = hubsOf(r.rows), [id, nm] = DATA.D.rid[k];
+    return [nm || id, id + ' · ' + LABEL.hub(top[0].h)[0] + (top.length > 1 ? ' +' + (top.length - 1) + ' more' : '')];
   }
 };
 const KEY = { hub: i => DATA.R.hub[i], cat: i => DATA.R.cat[i], rid: i => DATA.R.rid[i], group: grp, stat: i => STATUS.order.indexOf(statusOf(DATA.R.rid[i]).t) };
@@ -377,10 +392,10 @@ function matrix(id, o) {
   host.innerHTML = `<div class="tools"><div>${o.search ? `<input type="search" placeholder="${o.search}" aria-label="${o.search}" value="${esc(t.q)}">` : ''}<span class="src"></span></div><div><button class="link dl">Download table (CSV)</button></div></div><div class="scroll"></div>`;
   const inp = host.querySelector('input'); if (inp) inp.oninput = () => { t.q = inp.value; t.show = 15; draw(); };
   const ordered = () => {
-    const by = S.by, s = t.sort, val = r => s == null ? r[by] : s === 'chg' ? r[by === 'n' ? 'cn' : 'cv'][o.cmp[1]] - r[by === 'n' ? 'cn' : 'cv'][o.cmp[0]] : r[by === 'n' ? 'cn' : 'cv'][s];
+    const by = S.by, s = t.sort, val = r => s == null ? r[by] : s === 'imp' ? (o.imp(r)[0] || {}).p ?? -1 : s === 'chg' ? r[by === 'n' ? 'cn' : 'cv'][o.cmp[1]] - r[by === 'n' ? 'cn' : 'cv'][o.cmp[0]] : r[by === 'n' ? 'cn' : 'cv'][s];
     const q = t.q.trim().toLowerCase();
     return o.data.map(r => (r.l = r.l || LABEL[o.kind](r.k, r), r)).filter(r => !q || (r.l[0] + ' ' + r.l[1] + (o.kind === 'rid' ? ' ' + statusOf(r.k).t : '')).toLowerCase().includes(q))
-      .sort((a, b) => (a.k < 0) - (b.k < 0) || (o.fixed && s == null ? a.k - b.k : val(b) - val(a) || b.n - a.n));
+      .sort((a, b) => (a.k < 0) - (b.k < 0) || (o.fixed && s == null ? a.k - b.k : val(b) - val(a) || (s === 'imp' ? b.v - a.v : b.n - a.n)));
   };
   function draw() {
     const all = ordered(), vis = all.slice(0, t.show), none = all.find(r => r.k < 0);
@@ -389,20 +404,20 @@ function matrix(id, o) {
     const max = o.data.reduce((m, r) => r.k < 0 ? m : Math.max(m, ...r[cells]), 0) || 1;
     const th = (key, txt, sm) => `<th scope="col"${t.sort === key ? ' aria-sort="descending"' : ''}><button data-s="${key}">${txt}</button>${sm ? `<small>${sm}</small>` : ''}</th>`;
     const chg = r => { const d = r.cn[o.cmp[1]] - r.cn[o.cmp[0]], dv = r.cv[o.cmp[1]] - r.cv[o.cmp[0]]; return `<td class="${d > 0 ? 'upc' : d < 0 ? 'dnc' : ''}">${d > 0 ? '▲ +' : d < 0 ? '▼ −' : ''}${N(Math.abs(d))}<small>${dv < 0 ? '−' : dv > 0 ? '+' : ''}${RS(Math.abs(dv))}</small></td>`; };
-    const stat = (r, sum) => { if (o.kind !== 'rid') return ''; if (sum) return '<td></td>'; const s = statusOf(r.k); return `<td class="stc">${r.k < 0 ? '' : badge(s)}${s.d != null ? `<small>escalated ${full(s.d)}</small>` : ''}</td>`; };
+    const stat = (r, sum) => { if (o.kind !== 'rid') return ''; if (sum) return '<td></td><td></td>'; const im = o.imp(r)[0], s = statusOf(r.k); return `<td class="stc">${r.k < 0 ? '' : badge(s)}${s.d != null ? `<small>escalated ${full(s.d)}</small>` : ''}</td><td class="tot">${im ? `${IP(im.p)}<small>${RS(im.v)} of ${RS(im.t)}</small>` : '–'}</td>`; };
     const line = (r, sum) => `<tr class="${sum ? 'sum' : r.k < 0 ? 'none' : ''}"><td>${sum ? 'Total' : `<button data-k="${r.k}">${esc(r.l[0])}</button>`}${!sum && r.l[1] ? `<small>${esc(r.l[1])}</small>` : ''}</td>` + stat(r, sum) +
       r.cn.map((n, c) => { const x = sum || r.k < 0 || o.fixed ? 0 : r[cells][c] / max; return n ? `<td class="h"${x ? ` style="background:color-mix(in srgb,var(--heat) ${Math.round(4 + 36 * x)}%,transparent)"` : ''}>${N(n)}<small>${RS(r.cv[c])}</small></td>` : '<td class="src">0</td>'; }).join('') +
       `<td class="tot">${N(r.n)}<small>${RS(r.v)}</small></td>${o.cmp ? chg(r) : ''}</tr>`;
     const tot = { cn: o.cols.map((_, c) => all.reduce((s, r) => s + r.cn[c], 0)), cv: o.cols.map((_, c) => all.reduce((s, r) => s + r.cv[c], 0)), n: all.reduce((s, r) => s + r.n, 0), v: all.reduce((s, r) => s + r.v, 0) };
     host.querySelector('.src').textContent = o.fixed ? '' : `Showing ${N(Math.min(vis.length, all.length))} of ${N(all.length)}`;
-    host.querySelector('.scroll').innerHTML = all.length ? `<table><thead><tr><th scope="col">${o.head}<small>AWBs, value below</small></th>${o.kind === 'rid' ? '<th scope="col" class="stc">Current status<small>LM sheet</small></th>' : ''}${o.cols.map((c, i) => th(i, c[0], c[1])).join('')}${th('', 'Total')}${o.cmp ? th('chg', 'Change', 'last 2 full weeks') : ''}</tr></thead><tbody>${line(tot, true)}${vis.map(r => line(r)).join('')}</tbody></table>${all.length > vis.length ? '<button class="link more">Show 50 more</button>' : ''}` : '<p class="sub">Nothing matches.</p>';
+    host.querySelector('.scroll').innerHTML = all.length ? `<table><thead><tr><th scope="col">${o.head}<small>AWBs, value below</small></th>${o.kind === 'rid' ? '<th scope="col" class="stc">Current status<small>LM sheet</small></th>' + th('imp', 'Impact %', 'of hub loss value') : ''}${o.cols.map((c, i) => th(i, c[0], c[1])).join('')}${th('', 'Total')}${o.cmp ? th('chg', 'Change', 'last 2 full weeks') : ''}</tr></thead><tbody>${line(tot, true)}${vis.map(r => line(r)).join('')}</tbody></table>${all.length > vis.length ? '<button class="link more">Show 50 more</button>' : ''}` : '<p class="sub">Nothing matches.</p>';
     const more = host.querySelector('.more'); if (more) more.onclick = () => { t.show += 50; draw(); };
-    host.querySelectorAll('th button').forEach(b => b.onclick = () => { const s = b.dataset.s; t.sort = s === '' ? null : s === 'chg' ? s : +s; draw(); });
-    host.querySelectorAll('td button[data-k]').forEach(b => b.onclick = () => { const r = o.data.find(r => r.k === +b.dataset.k); detail(r.l[0], o.kind === 'rid' && r.k >= 0 ? (s => `${r.l[1]}. Current status: ${s.t}${s.d != null ? ', escalated ' + full(s.d) : ''}${s.w ? ' (' + s.w + ')' : ''}`)(statusOf(r.k)) : r.l[1], r.rows); });
+    host.querySelectorAll('th button').forEach(b => b.onclick = () => { const s = b.dataset.s; t.sort = s === '' ? null : s === 'chg' || s === 'imp' ? s : +s; draw(); });
+    host.querySelectorAll('td button[data-k]').forEach(b => b.onclick = () => { const r = o.data.find(r => r.k === +b.dataset.k); detail(r.l[0], o.kind === 'rid' && r.k >= 0 ? riderLine(r, r.l[1], o.imp(r)) : r.l[1], r.rows); });
   }
   host.querySelector('.dl').onclick = () => {
-    const h = [o.head].concat(o.kind === 'rid' ? ['lm_rider_id', 'Main LM hub', 'Current status', 'Escalated date', 'Reason'] : [], ...o.cols.map(c => [c[0] + ' AWBs', c[0] + ' value']), ['Total AWBs', 'Total value']);
-    save(o.file, [h].concat(ordered().map(r => [r.l[0]].concat(o.kind === 'rid' ? (r.k < 0 ? ['', '', '', '', ''] : [...r.l[1].split(' · '), statusOf(r.k).t, statusOf(r.k).d == null ? '' : full(statusOf(r.k).d), statusOf(r.k).w]) : [], ...r.cn.map((n, c) => [n, r.cv[c]]), [r.n, r.v]))));
+    const h = [o.head].concat(o.kind === 'rid' ? ['lm_rider_id', 'Main LM hub', 'Current status', 'Escalated date', 'Reason', 'Impact %', 'Rider value at main hub', 'Main hub loss value', 'Impact at each hub'] : [], ...o.cols.map(c => [c[0] + ' AWBs', c[0] + ' value']), ['Total AWBs', 'Total value']);
+    save(o.file, [h].concat(ordered().map(r => [r.l[0]].concat(o.kind === 'rid' ? (r.k < 0 ? ['', '', '', '', '', '', '', '', ''] : [...r.l[1].split(' · '), statusOf(r.k).t, statusOf(r.k).d == null ? '' : full(statusOf(r.k).d), statusOf(r.k).w, ...(x => x ? [x.p == null ? '' : Math.round(x.p * 1e4) / 100, x.v, x.t] : ['', '', ''])(o.imp(r)[0]), o.imp(r).map(x => x.name + ' ' + IP(x.p)).join('; ')]) : [], ...r.cn.map((n, c) => [n, r.cv[c]]), [r.n, r.v]))));
   };
   draw(); return host;
 }
@@ -456,6 +471,7 @@ function ageChart(host, arr, fmt) {
 /* ---- page ---- */
 const TABS = { overview: 'Overview', hubs: 'LM hubs', riders: 'LM riders', clients: 'Clients', categories: 'Product category', ageing: 'Day ageing', about: 'About the data' };
 let TAB = 'overview';
+const IMPACT = '<b>Impact %</b> is the rider\'s loss value (product_value of confirmed fraud) as a share of their hub\'s total loss value, using the same client group and period. The hub total includes AWBs with no rider recorded, so a hub\'s riders may add up to less than 100%. A rider with cases at more than one hub shows the hub with most of their cases; select the rider to see each hub. Hubs with very few cases can show a high %.';
 function showTab() {
   const t = TABS[location.hash.slice(1)] ? location.hash.slice(1) : 'overview';
   $('#tabs').innerHTML = Object.entries(TABS).map(([k, v]) => `<a href="#${k}"${k === t ? ' aria-current="page"' : ''}>${v}</a>`).join('');
@@ -473,10 +489,11 @@ function render() {
   $('#src').textContent = `${meta.file} · data up to ${full(a)} · weekly views cover ${day(WEEKS[0].s)} to ${day(a)}`;
   $('#reset').hidden = S.g === '' && S.hub === '' && S.st === '';
   const hubKey = S.hub === '' ? null : D.hub.findIndex(h => h.toLowerCase() === S.hub.toLowerCase());
-  const all = []; for (let i = 0; i < R.v.length; i++) if (R.d[i] != null && (S.g === '' || grp(i) === +S.g) && (hubKey === null || R.hub[i] === hubKey) && (S.st === '' || statusOf(R.rid[i]).t === S.st)) all.push(i);
+  const all = [], base = []; for (let i = 0; i < R.v.length; i++) if (R.d[i] != null && (S.g === '' || grp(i) === +S.g) && (base.push(i), true) && (hubKey === null || R.hub[i] === hubKey) && (S.st === '' || statusOf(R.rid[i]).t === S.st)) all.push(i);
   const win = all.filter(i => R.d[i] >= WEEKS[0].s);
   if (!all.length) { for (TAB in TABS) section('No confirmed fraud here', 'No AWBs match these filters. Clear them to see everything.'); showTab(); return; }
   TAB = 'overview';
+  const impWin = impactFn(base.filter(i => R.d[i] >= WEEKS[0].s), i => R.v[i]);
   const wk = i => weekOf(R.d[i]), nW = WEEKS.length, fw = WEEKS.map((w, i) => w.full ? i : -1).filter(i => i >= 0), cmp = fw.slice(-2);
   const wcols = WEEKS.map(w => [w.t, w.full ? '' : plural(w.e - w.s + 1, 'day') + ' only']);
   const by = k => agg(win, KEY[k], wk, nW), hubs = by('hub'), riders = by('rid'), cats = by('cat'), groups = by('group').sort((x, z) => x.k - z.k), stats = by('stat').sort((x, z) => x.k - z.k);
@@ -494,7 +511,7 @@ function render() {
     f.push(`In the latest full week (${WEEKS[cmp[1]].t}) there were <b>${N(ln)} AWBs worth ${RS(lv)}</b>. Compared with ${WEEKS[cmp[0]].t}, AWBs are ${dl(pn, ln)} and value is ${dl(pv, lv)}.${mover}`);
     const h = top(hubs, 'n'), r = top(riders, 'n');
     if (h[0] && hubKey === null) { const t10 = h.slice(0, 10).reduce((s, x) => s + x.n, 0); f.push(`<b>${esc(LABEL.hub(h[0].k)[0])}</b> has the most cases: ${N(h[0].n)} AWBs worth ${RS(h[0].v)}. The top 10 hubs hold ${PC(t10 / n)} of all AWBs, so cases are ${t10 / n < .25 ? 'spread thinly across hubs' : 'concentrated in a few hubs'}.`); }
-    if (r.length > 1) f.push(`The riders with the most cases are ${r.slice(0, 2).map(x => { const l = LABEL.rid(x.k, x); return `<b>${esc(l[0])}</b> (${esc(l[1])}; ${statusOf(x.k).t === NOT ? NOT[0].toLowerCase() + NOT.slice(1) : esc(statusOf(x.k).t)}) with ${N(x.n)} AWBs worth ${RS(x.v)}`; }).join(' and ')}.${r[2] ? ` The next rider has ${N(r[2].n)}.` : ''}`);
+    if (r.length > 1) f.push(`The riders with the most cases are ${r.slice(0, 2).map(x => { const l = LABEL.rid(x.k, x); return `<b>${esc(l[0])}</b> (${esc(l[1])}; ${statusOf(x.k).t === NOT ? NOT[0].toLowerCase() + NOT.slice(1) : esc(statusOf(x.k).t)}) with ${N(x.n)} AWBs worth ${RS(x.v)}${(m => m && m.p != null ? `, an impact of ${IP(m.p)} on ${esc(m.name)}'s loss value` : '')(impWin(x)[0])}`; }).join(' and ')}.${r[2] ? ` The next rider has ${N(r[2].n)}.` : ''}`);
     if (S.g === '') { const g = groups.slice().sort((x, z) => z.n - x.n)[0]; f.push(`<b>${GROUPS[g.k]}</b> is the largest client group, with ${PC(g.n / n)} of AWBs and ${PC(g.v / v)} of value.`); }
     const nr = nb(riders); if (nr.n / n > .05) f.push(`<b>${N(nr.n)} AWBs (${PC(nr.n / n)}) have no LM rider recorded</b>, worth ${RS(nr.v)}, so rider totals are lower than the real ones.`);
   }
@@ -505,8 +522,8 @@ function render() {
   if (!n) section('Last 30 days', 'No cases in the last 30 days match these filters. See Day ageing for older ones.', k, points);
   if (n) {
     const mini = (title, list, kind, tab) => {
-      const m = S.by, ls = top(list, m).slice(0, kind === 'hub' ? 16 : 8), mx = ls[0] ? ls[0][m] || 1 : 1, c = el('card', `<h3>${title}</h3><div class="hb one">${ls.map((r, i) => { const l = LABEL[kind](r.k, r); return `<span><button data-i="${i}">${esc(l[0])}</button>${kind === 'rid' ? `<small>${esc(l[1])} · ${esc(statusOf(r.k).t)}</small>` : ''}</span><span class="b"><i style="width:${52 * r[m] / mx}%"></i><span>${N(r.n)} · ${RS(r.v)}</span></span>`; }).join('')}</div><p style="margin:12px 0 0"><a class="link" href="#${tab}">See all, week by week</a></p>`);
-      c.querySelectorAll('button').forEach(b => b.onclick = () => { const r = ls[+b.dataset.i], l = LABEL[kind](r.k, r); detail(l[0], kind === 'rid' ? l[1] + '. Current status: ' + statusOf(r.k).t : l[1], r.rows); });
+      const m = S.by, ls = top(list, m).slice(0, kind === 'hub' ? 16 : 8), mx = ls[0] ? ls[0][m] || 1 : 1, c = el('card', `<h3>${title}</h3><div class="hb one">${ls.map((r, i) => { const l = LABEL[kind](r.k, r); return `<span><button data-i="${i}">${esc(l[0])}</button>${kind === 'rid' ? `<small>${esc(l[1])} · ${esc(statusOf(r.k).t)} · Impact ${IP((impWin(r)[0] || {}).p)}</small>` : ''}</span><span class="b"><i style="width:${52 * r[m] / mx}%"></i><span>${N(r.n)} · ${RS(r.v)}</span></span>`; }).join('')}</div><p style="margin:12px 0 0"><a class="link" href="#${tab}">See all, week by week</a></p>`);
+      c.querySelectorAll('button').forEach(b => b.onclick = () => { const r = ls[+b.dataset.i], l = LABEL[kind](r.k, r); detail(l[0], kind === 'rid' ? riderLine(r, l[1], impWin(r)) : l[1], r.rows); });
       return c;
     };
     const rank = S.by === 'n' ? 'AWB count' : 'product value', lists = el('two'); lists.append(mini(`Top hubs by ${rank}`, hubs, 'hub', 'hubs'), mini(`Top riders by ${rank}`, riders, 'rid', 'riders'));
@@ -518,7 +535,7 @@ function render() {
     TAB = 'hubs';
     section('LM hub, week by week', 'Darker cells are higher. Select a hub to see its AWBs, or a column heading to sort by it.', matrix('t-hub', { data: hubs, kind: 'hub', cols: wcols, cmp, head: 'LM hub', search: 'Find a hub', file: 'lm_hub_weekly' }));
     TAB = 'riders';
-    section('LM rider, week by week', `Each rider shows their ID, the hub with most of their cases, and their current status. Select a rider to see their AWBs. Status comes from ${esc(STATUS.file)}${STATUS.latest != null ? `, whose latest escalated date is ${full(STATUS.latest)}` : ''}. ${STATUS.id.length ? `"${NOT}" means the rider ID is not on that list; it does not confirm that the rider is active.` : 'Use "Upload rider status" to add it.'}`, STATUS.latest != null && STATUS.latest < WEEKS[0].s ? el('note', `<b>The rider status list looks out of date.</b> Its latest escalated date is ${full(STATUS.latest)}, before these 30 days began, so newer escalations would not show here.`) : null, matrix('t-stat', { data: stats, kind: 'stat', cols: wcols, cmp, fixed: true, head: 'Rider status', file: 'rider_status_weekly' }), Object.assign(el(''), { style: 'height:14px' }), matrix('t-rid', { data: riders, kind: 'rid', cols: wcols, cmp, head: 'LM rider', search: 'Find a rider, ID or hub', file: 'lm_rider_weekly' }));
+    section('LM rider, week by week', `Each rider shows their ID, the hub with most of their cases, and their current status. Select a rider to see their AWBs. Status comes from ${esc(STATUS.file)}${STATUS.latest != null ? `, whose latest escalated date is ${full(STATUS.latest)}` : ''}. ${STATUS.id.length ? `"${NOT}" means the rider ID is not on that list; it does not confirm that the rider is active.` : 'Use "Upload rider status" to add it.'}`, STATUS.latest != null && STATUS.latest < WEEKS[0].s ? el('note', `<b>The rider status list looks out of date.</b> Its latest escalated date is ${full(STATUS.latest)}, before these 30 days began, so newer escalations would not show here.`) : null, matrix('t-stat', { data: stats, kind: 'stat', cols: wcols, cmp, fixed: true, head: 'Rider status', file: 'rider_status_weekly' }), Object.assign(el(''), { style: 'height:14px' }), el('sub', IMPACT + ' The period here is the last 30 days.'), matrix('t-rid', { data: riders, kind: 'rid', imp: impWin, cols: wcols, cmp, head: 'LM rider', search: 'Find a rider, ID or hub', file: 'lm_rider_weekly' }));
     /* category */
     const tc = top(cats, S.by).slice(0, 12), mn = Math.max(...tc.map(c => c.n)), mv = Math.max(...tc.map(c => c.v)) || 1;
     const hb = el('card', `<div class="hb"><span class="hd">Top ${tc.length} by ${S.by === 'n' ? 'AWB count' : 'value'}</span><span class="hd">AWB count</span><span class="hd">Product value</span>${tc.map(c => `<span class="nm">${esc(LABEL.cat(c.k)[0])}</span><span class="b"><i style="width:${75 * c.n / mn}%"></i>${N(c.n)}</span><span class="b"><i style="width:${70 * c.v / mv}%"></i>${RS(c.v)}</span>`).join('')}</div>`); hb.style.marginBottom = '14px';
@@ -542,7 +559,7 @@ function render() {
   const ag = agg(all, KEY[S.age], i => BANDS.findIndex(b => age(i) >= b[0] && age(i) <= b[1]), BANDS.length, val); if (S.age === 'group') ag.sort((x, z) => x.k - z.k);
   const heads = { group: 'Client group', hub: 'LM hub', rid: 'LM rider', cat: 'Product category' };
   TAB = 'ageing';
-  section('Day ageing', `Age is the number of days from last_updated to ${full(a)}, the latest date in the file. This section covers every confirmed fraud AWB in the file, not only the last 30 days.`, note, at, pick, matrix('t-age-' + S.age, { data: ag, kind: S.age, cols: BANDS.map(b => [bandName(b), '']), fixed: S.age === 'group', head: heads[S.age], search: S.age === 'group' ? '' : 'Search', file: 'ageing_by_' + S.age }), daily);
+  section('Day ageing', `Age is the number of days from last_updated to ${full(a)}, the latest date in the file. ${S.age === 'rid' ? IMPACT + ' Here it covers the whole file. ' : ''}This section covers every confirmed fraud AWB in the file, not only the last 30 days.`, note, at, pick, matrix('t-age-' + S.age, { data: ag, kind: S.age, imp: impactFn(base, val), cols: BANDS.map(b => [bandName(b), '']), fixed: S.age === 'group', head: heads[S.age], search: S.age === 'group' ? '' : 'Search', file: 'ageing_by_' + S.age }), daily);
   $('#ageby').value = S.age; $('#ageby').onchange = e => { S.age = e.target.value; render(); };
   if (note) $('#incl').onclick = () => { S.incl = !S.incl; render(); };
   daily.querySelectorAll('[data-a]').forEach(b => b.onclick = () => { const x = dt[+b.dataset.a]; if (x.rs.length) detail(b.textContent + ' old', '', x.rs); });
